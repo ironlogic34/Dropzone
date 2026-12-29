@@ -1,0 +1,94 @@
+name: Android APK
+
+on:
+  push:
+    branches:
+      - v0.1.0-vgpt
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and package Dropzone
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.9.3"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-37" "build-tools;37.0.0"
+
+      - name: Compile debug preview
+        run: gradle --no-daemon --stacktrace :app:assembleDebug
+
+      - name: Upload debug preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: dropzone-debug-preview
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Check release signing secrets
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.DROPZONE_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.DROPZONE_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.DROPZONE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.DROPZONE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "## Release APK not produced"
+              echo "The project compiled successfully, but the four release-signing secrets are not configured."
+              echo "Follow docs/BUILD_AND_SIGNING.md before installing the first release APK."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Restore signing key
+        if: steps.signing.outputs.available == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.DROPZONE_KEYSTORE_BASE64 }}
+        run: |
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/dropzone-release.jks"
+          echo "DROPZONE_KEYSTORE_FILE=$RUNNER_TEMP/dropzone-release.jks" >> "$GITHUB_ENV"
+
+      - name: Build signed release APK
+        if: steps.signing.outputs.available == 'true'
+        env:
+          DROPZONE_KEYSTORE_PASSWORD: ${{ secrets.DROPZONE_KEYSTORE_PASSWORD }}
+          DROPZONE_KEY_ALIAS: ${{ secrets.DROPZONE_KEY_ALIAS }}
+          DROPZONE_KEY_PASSWORD: ${{ secrets.DROPZONE_KEY_PASSWORD }}
+        run: gradle --no-daemon --stacktrace :app:assembleRelease
+
+      - name: Upload signed release APK
+        if: steps.signing.outputs.available == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dropzone-v0.1.0-release
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Remove temporary signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/dropzone-release.jks"
