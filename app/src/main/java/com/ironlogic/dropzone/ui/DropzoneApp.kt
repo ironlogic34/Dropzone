@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -309,6 +310,39 @@ fun DropzoneApp() {
     }
 }
 
+@Composable
+private fun TransferProgressLine(progress: TransferProgress) {
+    val animatedFraction by animateFloatAsState(
+        targetValue = progress.fraction.coerceIn(0f, 1f),
+        label = "dropzone-transfer-progress"
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(progress.message, color = Color(0xFF91DFFF), fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Text((progress.fraction * 100).toInt().toString() + "%", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.12f))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(animatedFraction)
+                    .fillMaxHeight()
+                    .background(Color(0xFF55C6EE), CircleShape)
+            )
+        }
+        Text(
+            formatBytes(progress.bytesDone) + " / " + formatBytes(progress.totalBytes),
+            color = Color(0xFFB4C3D8),
+            fontSize = 10.sp
+        )
+    }
+}
+
 private fun formatBytes(bytes: Long): String {
     if (bytes < 1024L) return bytes.toString() + " B"
     val units = listOf("KB", "MB", "GB", "TB")
@@ -437,11 +471,7 @@ private fun NearbyPhone(
         }
         if (transferProgress != null) {
             Spacer(Modifier.height(8.dp))
-            Text(
-                transferProgress.message + " · " + (transferProgress.fraction * 100).toInt() + "%",
-                color = Color(0xFF91DFFF),
-                fontSize = 12.sp
-            )
+            TransferProgressLine(transferProgress)
         } else if (!transferMessage.isNullOrBlank()) {
             Text(transferMessage, color = Color(0xFFB6F2D9), fontSize = 12.sp)
         }
@@ -549,33 +579,36 @@ private fun TransfersPhone(
 ) {
     GlassPanel {
         Text("Transfer activity", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(7.dp))
-        Text(transferMessage ?: "No recent transfers.", color = Color(0xFFB4C3D8), fontSize = 13.sp)
+        Spacer(Modifier.height(8.dp))
         if (transferProgress != null) {
-            Text(
-                transferProgress.message + " · " + (transferProgress.fraction * 100).toInt() + "%",
-                color = Color(0xFF91DFFF),
-                fontSize = 12.sp
-            )
+            TransferProgressLine(transferProgress)
+        } else {
+            Text(transferMessage ?: "No active transfer. Select a nearby device and send files to start one.", color = Color(0xFFB4C3D8), fontSize = 13.sp)
         }
         Spacer(Modifier.height(15.dp))
         EmptyStateRow(
             icon = Icons.Outlined.ArrowForward,
-            title = "Outgoing",
-            detail = selectedFiles.size.toString() + " file(s) selected on Nearby"
+            title = "Outgoing selection",
+            detail = selectedFiles.size.toString() + " file(s) currently selected on Nearby"
         )
         Spacer(Modifier.height(10.dp))
         EmptyStateRow(
             icon = Icons.Outlined.CheckCircle,
-            title = "Completed",
-            detail = "Completed transfers will appear here."
+            title = "Transfer history",
+            detail = "Completed and failed transfers are not saved as persistent history yet."
         )
     }
     GlassPanel {
-        Text("Transfer engine", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Text("Transfer security", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
         Text(
-            "The interface is in place. Device pairing, chunked transfer, resume, and integrity verification are not implemented yet.",
+            "Direct same-Wi-Fi transfer · mutual TLS device-certificate checks · explicit incoming approval · SHA-256 verification for every file.",
+            color = Color(0xFFB4C3D8),
+            fontSize = 12.sp
+        )
+        Spacer(Modifier.height(7.dp))
+        Text(
+            "The app must remain open. Pause/resume, background transfers, and a persistent trusted-device list are future work.",
             color = Color(0xFFB4C3D8),
             fontSize = 12.sp
         )
@@ -644,12 +677,12 @@ private fun TabletPortraitWorkspace(
                     GlassPanel {
                         Text("Connection panel", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(8.dp))
-                        Text("No devices discovered", color = Color(0xFF91DFFF), fontWeight = FontWeight.Medium)
                         Text(
-                            "Nearby devices and pairing details will appear here when the discovery engine is added.",
-                            color = Color(0xFFB4C3D8),
-                            fontSize = 12.sp
+                            if (devices.isEmpty()) "Scanning this Wi-Fi network…" else devices.size.toString() + " device(s) found",
+                            color = Color(0xFF91DFFF),
+                            fontWeight = FontWeight.Medium
                         )
+                        NearbyDeviceList(devices, selectedDeviceId, onSelectDevice)
                     }
                     GlassPanel {
                         Text("Selected files", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
@@ -668,9 +701,13 @@ private fun TabletPortraitWorkspace(
                     GlassPanel {
                         Text("Transfer details", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(8.dp))
-                        Text("No active transfer", color = Color(0xFF91DFFF), fontWeight = FontWeight.Medium)
+                        if (transferProgress != null) {
+                            TransferProgressLine(transferProgress)
+                        } else {
+                            Text(transferMessage ?: "No active transfer.", color = Color(0xFF91DFFF), fontWeight = FontWeight.Medium)
+                        }
                         Text(
-                            "Per-device status, progress, and verification details will appear here.",
+                            "Transfers use an encrypted same-network connection and verify each received file.",
                             color = Color(0xFFB4C3D8),
                             fontSize = 12.sp
                         )
@@ -724,10 +761,12 @@ private fun TabletWorkspace(
                     NearbyDeviceList(devices, selectedDeviceId, onSelectDevice)
                 }
                 AppSection.TRANSFERS -> {
-                    Text("OUTGOING", color = Color(0xFF83D9FF), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Text("SELECTED FILES", color = Color(0xFF83D9FF), fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(9.dp))
                     Text(selectedFiles.size.toString() + " selected file(s)")
-                    Text("Transfer jobs will appear here.", color = Color(0xFFB4C3D8), fontSize = 12.sp)
+                    selectedFiles.take(8).forEach { name ->
+                        Text(name, color = Color(0xFFDCE7F7), fontSize = 11.sp, modifier = Modifier.padding(vertical = 3.dp))
+                    }
                 }
                 AppSection.SETTINGS -> {
                     listOf("Appearance", "Effects", "Navigation", "Performance").forEach {
@@ -780,8 +819,12 @@ private fun TabletWorkspace(
                 AppSection.TRANSFERS -> {
                     Text("LIVE ACTIVITY", color = Color(0xFF83D9FF), fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(10.dp))
-                    Text("No active sessions", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Progress, speed, and verification status will be shown here.", color = Color(0xFFB4C3D8), fontSize = 12.sp)
+                    if (transferProgress != null) {
+                        TransferProgressLine(transferProgress)
+                    } else {
+                        Text(transferMessage ?: "No active sessions", fontSize = 13.sp, color = Color(0xFFB4C3D8))
+                    }
+                    Text("Data streams in 1 MiB chunks; each file is checked before it is saved.", color = Color(0xFFB4C3D8), fontSize = 12.sp)
                 }
                 AppSection.SETTINGS -> SettingsControls(prefs, onPrefsChange)
             }
@@ -811,14 +854,17 @@ private fun TabletWorkspace(
                     )
                     if (selected != null) {
                         Spacer(Modifier.height(6.dp))
-                        Text("TLS identity pinned", color = Color(0xFF8DE4C0), fontSize = 11.sp)
+                        Text("Certificate advertised by this device", color = Color(0xFF8DE4C0), fontSize = 11.sp)
                     }
                 }
                 AppSection.TRANSFERS -> {
                     Text("TRANSFER DETAILS", color = Color(0xFF83D9FF), fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(10.dp))
-                    Text("Nothing selected", fontWeight = FontWeight.SemiBold)
-                    Text("Per-file details and chunk progress will live here.", color = Color(0xFFB4C3D8), fontSize = 12.sp)
+                    Text(
+                        if (transferProgress == null) "Ready for a transfer" else transferProgress.message,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text("TLS client and server certificates are checked against the discovered device records. SHA-256 is verified per file.", color = Color(0xFFB4C3D8), fontSize = 12.sp)
                 }
                 AppSection.SETTINGS -> AppearancePreview(prefs)
             }
