@@ -1,6 +1,7 @@
 package com.ironlogic.dropzone.ui
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.WifiTethering
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -49,6 +51,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,6 +68,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ironlogic.dropzone.ui.components.GlassPanel
 import com.ironlogic.dropzone.ui.components.NavigationIsland
+import com.ironlogic.dropzone.transfer.IncomingTransferOffer
+import com.ironlogic.dropzone.transfer.LanTransferService
+import com.ironlogic.dropzone.transfer.PeerDevice
+import com.ironlogic.dropzone.transfer.TransferProgress
 
 enum class AppSection(val label: String) {
     NEARBY("Nearby"),
@@ -133,7 +140,53 @@ fun DropzoneApp() {
     var selectedFiles by remember { mutableStateOf<List<Uri>>(emptyList()) }
     val picker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris -> selectedFiles = uris }
+    ) { uris ->
+        selectedFiles = uris
+        uris.forEach { uri ->
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: SecurityException) {
+                // The picker grant remains valid for this app session even if it is not persistable.
+            }
+        }
+    }
+
+    var discoveredDevices by remember { mutableStateOf<List<PeerDevice>>(emptyList()) }
+    var selectedDeviceId by remember { mutableStateOf<String?>(null) }
+    var transferProgress by remember { mutableStateOf<TransferProgress?>(null) }
+    var transferMessage by remember { mutableStateOf<String?>(null) }
+    var incomingOffer by remember { mutableStateOf<IncomingTransferOffer?>(null) }
+
+    val transferService = remember(context) {
+        LanTransferService(context, object : LanTransferService.Listener {
+            override fun onDevicesChanged(devices: List<PeerDevice>) {
+                discoveredDevices = devices
+            }
+            override fun onIncomingOffer(offer: IncomingTransferOffer) {
+                incomingOffer = offer
+            }
+            override fun onProgress(progress: TransferProgress) {
+                transferProgress = progress
+                transferMessage = progress.message
+            }
+            override fun onFinished(message: String) {
+                transferProgress = null
+                transferMessage = message
+            }
+            override fun onError(message: String) {
+                transferProgress = null
+                transferMessage = message
+            }
+        })
+    }
+    DisposableEffect(transferService) {
+        transferService.start()
+        onDispose { transferService.stop() }
+    }
+    val selectedPeer = discoveredDevices.firstOrNull { it.id == selectedDeviceId }
 
     val names = selectedFiles.mapIndexed { index, uri ->
         uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
@@ -167,6 +220,12 @@ fun DropzoneApp() {
                             it.save(context)
                         },
                         selectedFiles = names,
+                        devices = discoveredDevices,
+                        selectedDeviceId = selectedDeviceId,
+                        onSelectDevice = { selectedDeviceId = it },
+                        onSendFiles = { selectedPeer?.let { peer -> transferService.sendFiles(peer, selectedFiles) } },
+                        transferProgress = transferProgress,
+                        transferMessage = transferMessage,
                         onPickFiles = { picker.launch(arrayOf("*/*")) }
                     )
                 } else if (maxWidth >= 600.dp && maxHeight > maxWidth) {
@@ -178,6 +237,12 @@ fun DropzoneApp() {
                             it.save(context)
                         },
                         selectedFiles = names,
+                        devices = discoveredDevices,
+                        selectedDeviceId = selectedDeviceId,
+                        onSelectDevice = { selectedDeviceId = it },
+                        onSendFiles = { selectedPeer?.let { peer -> transferService.sendFiles(peer, selectedFiles) } },
+                        transferProgress = transferProgress,
+                        transferMessage = transferMessage,
                         onPickFiles = { picker.launch(arrayOf("*/*")) }
                     )
                 } else {
@@ -189,6 +254,12 @@ fun DropzoneApp() {
                             it.save(context)
                         },
                         selectedFiles = names,
+                        devices = discoveredDevices,
+                        selectedDeviceId = selectedDeviceId,
+                        onSelectDevice = { selectedDeviceId = it },
+                        onSendFiles = { selectedPeer?.let { peer -> transferService.sendFiles(peer, selectedFiles) } },
+                        transferProgress = transferProgress,
+                        transferMessage = transferMessage,
                         onPickFiles = { picker.launch(arrayOf("*/*")) }
                     )
                 }
@@ -197,7 +268,58 @@ fun DropzoneApp() {
             NavigationIsland(selected = section, onSelect = { section = it })
             Spacer(Modifier.height(5.dp))
         }
+        incomingOffer?.let { offer ->
+            AlertDialog(
+                onDismissRequest = {
+                    transferService.respondToIncoming(offer.id, false)
+                    incomingOffer = null
+                },
+                title = { Text("Incoming transfer request") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Text(offer.senderName + " wants to send " + offer.files.size + " file(s).")
+                        offer.files.forEach { file ->
+                            Text(
+                                file.name + " · " + formatBytes(file.sizeBytes),
+                                color = Color(0xFFB4C3D8),
+                                fontSize = 12.sp
+                            )
+                        }
+                        Text(
+                            "The connection is encrypted. Accept only if you recognize this device.",
+                            color = Color(0xFF91DFFF),
+                            fontSize = 12.sp
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        transferService.respondToIncoming(offer.id, true)
+                        incomingOffer = null
+                    }) { Text("Accept") }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        transferService.respondToIncoming(offer.id, false)
+                        incomingOffer = null
+                    }) { Text("Decline") }
+                }
+            )
+        }
     }
+}
+
+private fun formatBytes(bytes: Long): String {
+    if (bytes < 1024L) return bytes.toString() + " B"
+    val units = listOf("KB", "MB", "GB", "TB")
+    var value = bytes.toDouble()
+    var unit = "B"
+    for (candidate in units) {
+        value /= 1024.0
+        unit = candidate
+        if (value < 1024.0) break
+    }
+    return String.format(java.util.Locale.US, "%.1f %s", value, unit)
 }
 
 @Composable
@@ -234,6 +356,12 @@ private fun PhoneWorkspace(
     prefs: AppearancePrefs,
     onPrefsChange: (AppearancePrefs) -> Unit,
     selectedFiles: List<String>,
+    devices: List<PeerDevice>,
+    selectedDeviceId: String?,
+    onSelectDevice: (String) -> Unit,
+    onSendFiles: () -> Unit,
+    transferProgress: TransferProgress?,
+    transferMessage: String?,
     onPickFiles: () -> Unit
 ) {
     Column(
@@ -243,8 +371,8 @@ private fun PhoneWorkspace(
         verticalArrangement = Arrangement.spacedBy(13.dp)
     ) {
         when (section) {
-            AppSection.NEARBY -> NearbyPhone(selectedFiles, onPickFiles)
-            AppSection.TRANSFERS -> TransfersPhone(selectedFiles)
+            AppSection.NEARBY -> NearbyPhone(selectedFiles, onPickFiles, devices, selectedDeviceId, onSelectDevice, onSendFiles, transferProgress, transferMessage)
+            AppSection.TRANSFERS -> TransfersPhone(selectedFiles, transferMessage, transferProgress)
             AppSection.SETTINGS -> {
                 SettingsControls(prefs, onPrefsChange)
                 AppearancePreview(prefs)
@@ -255,7 +383,16 @@ private fun PhoneWorkspace(
 }
 
 @Composable
-private fun NearbyPhone(selectedFiles: List<String>, onPickFiles: () -> Unit) {
+private fun NearbyPhone(
+    selectedFiles: List<String>,
+    onPickFiles: () -> Unit,
+    devices: List<PeerDevice>,
+    selectedDeviceId: String?,
+    onSelectDevice: (String) -> Unit,
+    onSendFiles: () -> Unit,
+    transferProgress: TransferProgress?,
+    transferMessage: String?
+) {
     GlassPanel {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Outlined.WifiTethering, null, tint = Color(0xFF83D9FF))
@@ -269,21 +406,14 @@ private fun NearbyPhone(selectedFiles: List<String>, onPickFiles: () -> Unit) {
             fontSize = 13.sp
         )
         Spacer(Modifier.height(18.dp))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
-                .background(Color(0x442D83A8))
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(Icons.Outlined.Devices, null, tint = Color(0xFF91DFFF), modifier = Modifier.size(25.dp))
-            Spacer(Modifier.width(11.dp))
-            Column(Modifier.weight(1f)) {
-                Text("No devices discovered", fontWeight = FontWeight.SemiBold)
-                Text("Network discovery is the next engine milestone.", color = Color(0xFFB4C3D8), fontSize = 11.sp)
-            }
-        }
+        Text(
+            if (devices.isEmpty()) "Scanning this Wi-Fi network…" else devices.size.toString() + " device(s) found",
+            color = Color(0xFF91DFFF),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium
+        )
+        Spacer(Modifier.height(8.dp))
+        NearbyDeviceList(devices, selectedDeviceId, onSelectDevice)
         Spacer(Modifier.height(16.dp))
         Button(
             onClick = onPickFiles,
@@ -292,7 +422,28 @@ private fun NearbyPhone(selectedFiles: List<String>, onPickFiles: () -> Unit) {
         ) {
             Icon(Icons.Outlined.FolderOpen, null)
             Spacer(Modifier.width(8.dp))
-            Text("Choose files to send")
+            Text("Choose files")
+        }
+        Spacer(Modifier.height(7.dp))
+        Button(
+            onClick = onSendFiles,
+            modifier = Modifier.fillMaxWidth(),
+            enabled = selectedDeviceId != null && selectedFiles.isNotEmpty() && transferProgress == null,
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF246B8B))
+        ) {
+            Icon(Icons.Outlined.ArrowForward, null)
+            Spacer(Modifier.width(8.dp))
+            Text("Send to selected device")
+        }
+        if (transferProgress != null) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                transferProgress.message + " · " + (transferProgress.fraction * 100).toInt() + "%",
+                color = Color(0xFF91DFFF),
+                fontSize = 12.sp
+            )
+        } else if (!transferMessage.isNullOrBlank()) {
+            Text(transferMessage, color = Color(0xFFB6F2D9), fontSize = 12.sp)
         }
         Row(
             modifier = Modifier.align(Alignment.CenterHorizontally),
@@ -300,7 +451,7 @@ private fun NearbyPhone(selectedFiles: List<String>, onPickFiles: () -> Unit) {
         ) {
             Icon(Icons.Outlined.Info, null, tint = Color(0xFFB4C3D8), modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Receive mode will arrive with device discovery", color = Color(0xFFB4C3D8), fontSize = 11.sp)
+            Text("Keep both devices open on the same Wi-Fi network.", color = Color(0xFFB4C3D8), fontSize = 11.sp)
         }
     }
 
@@ -318,7 +469,7 @@ private fun NearbyPhone(selectedFiles: List<String>, onPickFiles: () -> Unit) {
             if (selectedFiles.size > 5) {
                 Text("and " + (selectedFiles.size - 5) + " more", color = Color(0xFFB4C3D8), fontSize = 12.sp)
             }
-            Text("Selection only for now. No files are transferred in this build.", color = Color(0xFFF0C987), fontSize = 11.sp)
+            Text("Ready to send to a selected Dropzone device.", color = Color(0xFFB6F2D9), fontSize = 11.sp)
         }
     }
 
@@ -338,11 +489,75 @@ private fun NearbyPhone(selectedFiles: List<String>, onPickFiles: () -> Unit) {
 }
 
 @Composable
-private fun TransfersPhone(selectedFiles: List<String>) {
+private fun NearbyDeviceList(
+    devices: List<PeerDevice>,
+    selectedDeviceId: String?,
+    onSelectDevice: (String) -> Unit
+) {
+    if (devices.isEmpty()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color(0x332D83A8))
+                .padding(13.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Outlined.Devices, null, tint = Color(0xFF91DFFF))
+            Spacer(Modifier.width(9.dp))
+            Column {
+                Text("No Dropzone devices found", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                Text("Open Dropzone on another device using this Wi-Fi network.", color = Color(0xFFB4C3D8), fontSize = 11.sp)
+            }
+        }
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            devices.forEach { device ->
+                val selected = device.id == selectedDeviceId
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (selected) Color(0x66347FA4) else Color(0x3320334B))
+                        .border(
+                            1.dp,
+                            if (selected) Color(0xFF83D9FF) else Color.White.copy(alpha = 0.07f),
+                            RoundedCornerShape(16.dp)
+                        )
+                        .clickable { onSelectDevice(device.id) }
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Outlined.Devices, null, tint = Color(0xFF91DFFF))
+                    Spacer(Modifier.width(9.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(device.name, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Text(device.address.hostAddress ?: "Local device", color = Color(0xFFB4C3D8), fontSize = 10.sp)
+                    }
+                    if (selected) Icon(Icons.Outlined.CheckCircle, null, tint = Color(0xFF8DE4C0))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TransfersPhone(
+    selectedFiles: List<String>,
+    transferMessage: String?,
+    transferProgress: TransferProgress?
+) {
     GlassPanel {
         Text("Transfer activity", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(7.dp))
-        Text("Nothing is transferring yet.", color = Color(0xFFB4C3D8), fontSize = 13.sp)
+        Text(transferMessage ?: "No recent transfers.", color = Color(0xFFB4C3D8), fontSize = 13.sp)
+        if (transferProgress != null) {
+            Text(
+                transferProgress.message + " · " + (transferProgress.fraction * 100).toInt() + "%",
+                color = Color(0xFF91DFFF),
+                fontSize = 12.sp
+            )
+        }
         Spacer(Modifier.height(15.dp))
         EmptyStateRow(
             icon = Icons.Outlined.ArrowForward,
@@ -392,6 +607,12 @@ private fun TabletPortraitWorkspace(
     prefs: AppearancePrefs,
     onPrefsChange: (AppearancePrefs) -> Unit,
     selectedFiles: List<String>,
+    devices: List<PeerDevice>,
+    selectedDeviceId: String?,
+    onSelectDevice: (String) -> Unit,
+    onSendFiles: () -> Unit,
+    transferProgress: TransferProgress?,
+    transferMessage: String?,
     onPickFiles: () -> Unit
 ) {
     Row(
@@ -406,8 +627,8 @@ private fun TabletPortraitWorkspace(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             when (section) {
-                AppSection.NEARBY -> NearbyPhone(selectedFiles, onPickFiles)
-                AppSection.TRANSFERS -> TransfersPhone(selectedFiles)
+                AppSection.NEARBY -> NearbyPhone(selectedFiles, onPickFiles, devices, selectedDeviceId, onSelectDevice, onSendFiles, transferProgress, transferMessage)
+                AppSection.TRANSFERS -> TransfersPhone(selectedFiles, transferMessage, transferProgress)
                 AppSection.SETTINGS -> SettingsControls(prefs, onPrefsChange)
             }
         }
@@ -467,6 +688,12 @@ private fun TabletWorkspace(
     prefs: AppearancePrefs,
     onPrefsChange: (AppearancePrefs) -> Unit,
     selectedFiles: List<String>,
+    devices: List<PeerDevice>,
+    selectedDeviceId: String?,
+    onSelectDevice: (String) -> Unit,
+    onSendFiles: () -> Unit,
+    transferProgress: TransferProgress?,
+    transferMessage: String?,
     onPickFiles: () -> Unit
 ) {
     var leftCollapsed by remember(section) { mutableStateOf(false) }
@@ -492,8 +719,9 @@ private fun TabletWorkspace(
                 AppSection.NEARBY -> {
                     Text("DISCOVERY", color = Color(0xFF83D9FF), fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(9.dp))
-                    Text("No nearby devices yet", fontWeight = FontWeight.SemiBold)
-                    Text("The local discovery service will populate this pane.", color = Color(0xFFB4C3D8), fontSize = 12.sp)
+                    Text(devices.size.toString() + " nearby device(s)", fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(7.dp))
+                    NearbyDeviceList(devices, selectedDeviceId, onSelectDevice)
                 }
                 AppSection.TRANSFERS -> {
                     Text("OUTGOING", color = Color(0xFF83D9FF), fontSize = 10.sp, fontWeight = FontWeight.Bold)
@@ -524,16 +752,30 @@ private fun TabletWorkspace(
                 AppSection.NEARBY -> {
                     Text("READY TO CONNECT", color = Color(0xFF83D9FF), fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(10.dp))
-                    Text("Waiting for a device", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Discovery and pairing are not active in this first UI build.", color = Color(0xFFB4C3D8), fontSize = 12.sp)
+                    Text(
+                        if (selectedDeviceId == null) "Select a device" else "Ready to send",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text("Both devices must have Dropzone open on the same Wi-Fi network.", color = Color(0xFFB4C3D8), fontSize = 12.sp)
                     Spacer(Modifier.height(16.dp))
                     Button(onClick = onPickFiles, modifier = Modifier.fillMaxWidth()) {
                         Icon(Icons.Outlined.FolderOpen, null)
                         Spacer(Modifier.width(7.dp))
                         Text("Choose files")
                     }
+                    Spacer(Modifier.height(7.dp))
+                    Button(
+                        onClick = onSendFiles,
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = selectedDeviceId != null && selectedFiles.isNotEmpty() && transferProgress == null
+                    ) { Text("Send to selected device") }
                     Spacer(Modifier.height(10.dp))
                     Text(selectedFiles.size.toString() + " selected file(s)", color = Color(0xFFB4C3D8), fontSize = 12.sp)
+                    transferProgress?.let {
+                        Text(it.message + " · " + (it.fraction * 100).toInt() + "%", color = Color(0xFF91DFFF), fontSize = 11.sp)
+                    }
+                    if (!transferMessage.isNullOrBlank()) Text(transferMessage, color = Color(0xFFB6F2D9), fontSize = 11.sp)
                 }
                 AppSection.TRANSFERS -> {
                     Text("LIVE ACTIVITY", color = Color(0xFF83D9FF), fontSize = 10.sp, fontWeight = FontWeight.Bold)
@@ -560,8 +802,17 @@ private fun TabletWorkspace(
                 AppSection.NEARBY -> {
                     Text("DEVICE DETAILS", color = Color(0xFF83D9FF), fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(10.dp))
-                    Text("Select a discovered device", fontWeight = FontWeight.SemiBold)
-                    Text("Device identity, connection quality, and trust status will live here.", color = Color(0xFFB4C3D8), fontSize = 12.sp)
+                    val selected = devices.firstOrNull { it.id == selectedDeviceId }
+                    Text(selected?.name ?: "Select a discovered device", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        selected?.address?.hostAddress ?: "Device identity and connection details appear here.",
+                        color = Color(0xFFB4C3D8),
+                        fontSize = 12.sp
+                    )
+                    if (selected != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("TLS identity pinned", color = Color(0xFF8DE4C0), fontSize = 11.sp)
+                    }
                 }
                 AppSection.TRANSFERS -> {
                     Text("TRANSFER DETAILS", color = Color(0xFF83D9FF), fontSize = 10.sp, fontWeight = FontWeight.Bold)
