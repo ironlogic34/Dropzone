@@ -358,9 +358,9 @@ class LanTransferService(
             serviceName = "Dropzone-" + deviceId.take(8)
             serviceType = SERVICE_TYPE
             setPort(port)
-            setAttribute("uid", deviceId.toByteArray(Charsets.UTF_8))
-            setAttribute("name", localDeviceName.toByteArray(Charsets.UTF_8))
-            setAttribute("fp", deviceFingerprint.toByteArray(Charsets.UTF_8))
+            setAttribute("uid", deviceId)
+            setAttribute("name", localDeviceName)
+            setAttribute("fp", deviceFingerprint)
         }
         val registration = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(serviceInfo: NsdServiceInfo) = Unit
