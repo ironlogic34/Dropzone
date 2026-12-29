@@ -92,7 +92,9 @@ data class AppearancePrefs(
     val accent: String = "Cyan",
     val cornerRadius: Float = 24f,
     val ambientGlow: Boolean = true,
-    val haptics: Boolean = true
+    val haptics: Boolean = true,
+    val navLabels: String = "Selected only",
+    val navMarker: String = "Pill"
 ) {
     fun save(context: Context) {
         context.getSharedPreferences("dropzone_appearance", Context.MODE_PRIVATE)
@@ -109,6 +111,8 @@ data class AppearancePrefs(
             .putFloat("cornerRadius", cornerRadius)
             .putBoolean("ambientGlow", ambientGlow)
             .putBoolean("haptics", haptics)
+            .putString("navLabels", navLabels)
+            .putString("navMarker", navMarker)
             .apply()
     }
 
@@ -127,7 +131,9 @@ data class AppearancePrefs(
                 accent = p.getString("accent", "Cyan") ?: "Cyan",
                 cornerRadius = p.getFloat("cornerRadius", 24f),
                 ambientGlow = p.getBoolean("ambientGlow", true),
-                haptics = p.getBoolean("haptics", true)
+                haptics = p.getBoolean("haptics", true),
+                navLabels = p.getString("navLabels", "Selected only") ?: "Selected only",
+                navMarker = p.getString("navMarker", "Pill") ?: "Pill"
             )
         }
     }
@@ -266,7 +272,14 @@ fun DropzoneApp() {
                 }
             }
             Spacer(Modifier.height(12.dp))
-            NavigationIsland(selected = section, onSelect = { section = it })
+            NavigationIsland(
+                selected = section,
+                onSelect = { section = it },
+                labelMode = prefs.navLabels,
+                markerMode = prefs.navMarker,
+                cornerRadius = prefs.cornerRadius,
+                glassEnabled = prefs.glass != "Off"
+            )
             Spacer(Modifier.height(5.dp))
         }
         incomingOffer?.let { offer ->
@@ -934,6 +947,12 @@ private fun SettingsControls(
         }
         ChoiceGroup("Page transition", listOf("Slide", "Fade", "Scale"), prefs.transition) {
             onChange(prefs.copy(transition = it))
+        }
+        ChoiceGroup("Navigation labels", listOf("Never", "Selected only", "Always"), prefs.navLabels) {
+            onChange(prefs.copy(navLabels = it))
+        }
+        ChoiceGroup("Active navigation marker", listOf("Pill", "Dot", "Line", "Glow", "None"), prefs.navMarker) {
+            onChange(prefs.copy(navMarker = it))
         }
         ChoiceGroup("Splash", listOf("Classic", "Minimal", "Off"), prefs.splash) {
             onChange(prefs.copy(splash = it))
