@@ -87,7 +87,7 @@ class LanTransferService(
 
     companion object {
         private const val SERVICE_TYPE = "_dropzone._tcp."
-        private const val PROTOCOL_MAGIC = "DROPZONE-LAN-1"
+        private const val PROTOCOL_MAGIC = "DROPZONE-LAN-2"
         private const val KEY_ALIAS = "dropzone_local_tls_identity"
         private const val MAX_FILES = 128
         private const val MAX_FILE_BYTES = 20L * 1024L * 1024L * 1024L
@@ -102,6 +102,7 @@ class LanTransferService(
     private val deviceId: String
     val localDeviceName: String
     private val deviceFingerprint: String
+    private val sendInProgress = java.util.concurrent.atomic.AtomicBoolean(false)
 
     @Volatile private var started = false
     @Volatile private var multicastLock: WifiManager.MulticastLock? = null
@@ -128,8 +129,7 @@ class LanTransferService(
         localDeviceName = preferences.getString("device_name", null) ?: ("Dropzone-" + model.take(20)).also {
             preferences.edit().putString("device_name", it).apply()
         }
-        val identity = loadOrCreateTlsIdentity()
-        deviceFingerprint = identity.second
+        deviceFingerprint = loadOrCreateTlsIdentity()
     }
 
     fun start() {
@@ -142,6 +142,7 @@ class LanTransferService(
                 val context = loadServerTlsContext()
                 val server = context.serverSocketFactory.createServerSocket(0) as SSLServerSocket
                 server.reuseAddress = true
+                server.needClientAuth = true
                 serverSocket = server
                 registerService(server.localPort)
                 while (started) {
@@ -207,6 +208,10 @@ class LanTransferService(
             postError("Choose at least one file first.")
             return
         }
+        if (!sendInProgress.compareAndSet(false, true)) {
+            postError("Another outgoing transfer is already in progress.")
+            return
+        }
         io.execute {
             try {
                 val descriptors = uris.map { describeUri(it) }
@@ -263,6 +268,8 @@ class LanTransferService(
                 }
             } catch (e: Exception) {
                 postError("Transfer failed: " + (e.message ?: e.javaClass.simpleName))
+            } finally {
+                sendInProgress.set(false)
             }
         }
     }
@@ -310,13 +317,14 @@ class LanTransferService(
                 try { nsd.stopServiceDiscovery(this) } catch (_: Exception) {}
             }
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                if (!serviceInfo.serviceName.startsWith("Dropzone")) return
+                if (!started || !serviceInfo.serviceName.startsWith("Dropzone")) return
                 try {
                     nsd.resolveService(serviceInfo, object : NsdManager.ResolveListener {
                         override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
                             Unit
                         }
                         override fun onServiceResolved(info: NsdServiceInfo) {
+                            if (!started) return
                             val attributes = info.attributes
                             val remoteId = attributes["uid"]?.toString(Charsets.UTF_8) ?: info.serviceName
                             if (remoteId == deviceId) return
@@ -385,10 +393,20 @@ class LanTransferService(
             try {
                 tlsSocket.soTimeout = 90_000
                 tlsSocket.startHandshake()
+                val authenticatedCertificate = tlsSocket.session.peerCertificates
+                    .firstOrNull() as? X509Certificate
+                    ?: throw IOException("The sending device did not prove its Dropzone identity.")
+                val authenticatedFingerprint = certificateFingerprint(authenticatedCertificate)
+                val authenticatedPeer = synchronized(peerLock) {
+                    peers.values.firstOrNull {
+                        it.fingerprint.equals(authenticatedFingerprint, ignoreCase = true)
+                    }
+                } ?: throw IOException("The sending device is no longer a discovered Dropzone peer.")
                 val input = DataInputStream(BufferedInputStream(tlsSocket.inputStream))
                 val output = DataOutputStream(BufferedOutputStream(tlsSocket.outputStream))
                 if (input.readUTF() != PROTOCOL_MAGIC) throw IOException("Unsupported Dropzone transfer protocol.")
-                val senderName = input.readUTF().take(80)
+                input.readUTF() // Ignore the untrusted name in the payload; use the discovered device identity.
+                val senderName = authenticatedPeer.name.take(80)
                 val count = input.readInt()
                 if (count !in 1..MAX_FILES) throw IOException("Invalid file count.")
                 val descriptors = ArrayList<FileDescriptor>(count)
@@ -505,7 +523,7 @@ class LanTransferService(
         }
     }
 
-    private fun loadOrCreateTlsIdentity(): Pair<SSLContext, String> {
+    private fun loadOrCreateTlsIdentity(): String {
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         if (!keyStore.containsAlias(KEY_ALIAS)) {
             val now = System.currentTimeMillis()
@@ -527,18 +545,46 @@ class LanTransferService(
             generator.generateKeyPair()
         }
         val certificate = keyStore.getCertificate(KEY_ALIAS) as X509Certificate
-        val fingerprint = MessageDigest.getInstance("SHA-256")
-            .digest(certificate.encoded)
-            .joinToString("") { byte -> "%02x".format(byte) }
-        val keyManagerFactory = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
-        keyManagerFactory.init(keyStore, null)
-        val sslContext = SSLContext.getInstance("TLS").apply {
-            init(keyManagerFactory.keyManagers, null, SecureRandom())
-        }
-        return Pair(sslContext, fingerprint)
+        return certificateFingerprint(certificate)
     }
 
-    private fun loadServerTlsContext(): SSLContext = loadOrCreateTlsIdentity().first
+    private fun createLocalKeyManagers(): Array<javax.net.ssl.KeyManager> {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val factory = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
+        factory.init(keyStore, null)
+        return factory.keyManagers
+    }
+
+    private fun certificateFingerprint(certificate: X509Certificate): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(certificate.encoded)
+            .joinToString("") { byte -> "%02x".format(byte) }
+
+    private fun loadServerTlsContext(): SSLContext {
+        val trustManager = object : X509TrustManager {
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+
+            override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {
+                if (chain.isEmpty()) {
+                    throw CertificateException("The sending device did not provide a certificate.")
+                }
+                val fingerprint = certificateFingerprint(chain[0])
+                val isDiscoveredPeer = synchronized(peerLock) {
+                    peers.values.any { it.fingerprint.equals(fingerprint, ignoreCase = true) }
+                }
+                if (!isDiscoveredPeer) {
+                    throw CertificateException("The sending device is not a currently discovered Dropzone peer.")
+                }
+            }
+
+            override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
+                throw CertificateException("This device only accepts incoming client certificates.")
+            }
+        }
+        return SSLContext.getInstance("TLS").apply {
+            init(createLocalKeyManagers(), arrayOf<TrustManager>(trustManager), SecureRandom())
+        }
+    }
 
     private fun createPinnedClientContext(expectedFingerprint: String): SSLContext {
         val trustManager = object : X509TrustManager {
@@ -548,16 +594,14 @@ class LanTransferService(
             }
             override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
                 if (chain.isEmpty()) throw CertificateException("The remote device did not provide a certificate.")
-                val actual = MessageDigest.getInstance("SHA-256")
-                    .digest(chain[0].encoded)
-                    .joinToString("") { byte -> "%02x".format(byte) }
+                val actual = certificateFingerprint(chain[0])
                 if (!actual.equals(expectedFingerprint, ignoreCase = true)) {
                     throw CertificateException("The selected device identity could not be verified.")
                 }
             }
         }
         return SSLContext.getInstance("TLS").apply {
-            init(null, arrayOf<TrustManager>(trustManager), SecureRandom())
+            init(createLocalKeyManagers(), arrayOf<TrustManager>(trustManager), SecureRandom())
         }
     }
 

@@ -8,13 +8,13 @@ This first networking milestone is same-Wi-Fi/LAN only. It does not use a cloud 
 
 ## Connection security
 
-Each installation creates an RSA TLS identity in Android Keystore. The sender reads the certificate fingerprint from the discovered service record and pins that certificate during the TLS handshake. The transfer socket does not accept a peer whose certificate does not match the selected discovery record.
+Each installation creates an RSA TLS identity in Android Keystore. The sender pins the receiver certificate fingerprint from the selected discovery record. The receiver also requires a TLS client certificate and checks its fingerprint against a currently discovered Dropzone service. Both ends therefore prove possession of the private key associated with the advertised certificate before the transfer protocol begins.
 
-The receiving device shows the sender name and complete file list before accepting the transfer. No file bytes are accepted until the user approves the request.
+The receiving prompt uses the name from the resolved service record, not the sender-name field in the untrusted payload. No file bytes are accepted until the user approves the request. This is LAN discovery identity checking, not an out-of-band verified pairing system: a device on the same network can advertise its own Dropzone-looking service. Users should approve only devices they recognize.
 
 ## Transfer protocol
 
-- Protocol marker: `DROPZONE-LAN-1`
+- Protocol marker: `DROPZONE-LAN-2`
 - Header: sender display name and up to 128 file descriptors (display name and byte length).
 - Payload: streamed in 1 MiB chunks; the app does not load the full file into memory.
 - Integrity: SHA-256 digest per file; the receiver acknowledges only after verification.
@@ -29,6 +29,7 @@ The receiving device shows the sender name and complete file list before accepti
 - The app must remain open while advertising, discovering, and transferring.
 - There is no account, cloud relay, off-LAN discovery, Wi-Fi Direct fallback, transfer queue persistence, pause/resume, or background transfer service yet.
 - The device name is generated from the Android model by default; user-editable identity and cross-app account integration are separate future work.
+- The current identity check binds a connection to an advertised LAN certificate, but it does not provide user-confirmed, out-of-band pairing or a persistent trusted-device registry.
 - A real test across the user's phone and tablet is still required. CI compilation does not verify every router's mDNS behavior.
 
 ## Android local-network permissions

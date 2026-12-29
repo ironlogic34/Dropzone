@@ -13,7 +13,7 @@ Native Android application built with Kotlin and Jetpack Compose.
 
 This milestone establishes the native app structure, responsive phone and tablet layouts, floating navigation island, appearance settings with local persistence, and multi-file selection through Android's system document picker.
 
-The LAN engine now advertises and discovers Dropzone peers with Android NSD, receives incoming requests with explicit user approval, and transfers selected files over a certificate-pinned TLS connection. Each received file is checked with SHA-256 before it is published. Both devices must have Dropzone open on the same Wi-Fi network for this initial implementation. See [LAN transfer notes](docs/LAN_TRANSFER_PROTOCOL.md) for implementation details and current limitations.
+The LAN engine advertises and discovers Dropzone peers with Android NSD, authenticates both ends of a TLS connection using the discovered device certificates, receives incoming requests with explicit user approval, and verifies each file with SHA-256 before publishing it. Both devices must have Dropzone open on the same Wi-Fi network for this initial implementation. This is not yet a persistent paired-device trust system. See [LAN transfer notes](docs/LAN_TRANSFER_PROTOCOL.md) for implementation details and limitations.
 
 ## Build
 
