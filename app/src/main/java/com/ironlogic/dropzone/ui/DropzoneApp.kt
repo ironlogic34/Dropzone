@@ -169,6 +169,17 @@ fun DropzoneApp() {
                         selectedFiles = names,
                         onPickFiles = { picker.launch(arrayOf("*/*")) }
                     )
+                } else if (maxWidth >= 600.dp && maxHeight > maxWidth) {
+                    TabletPortraitWorkspace(
+                        section = section,
+                        prefs = prefs,
+                        onPrefsChange = {
+                            prefs = it
+                            it.save(context)
+                        },
+                        selectedFiles = names,
+                        onPickFiles = { picker.launch(arrayOf("*/*")) }
+                    )
                 } else {
                     PhoneWorkspace(
                         section = section,
@@ -283,10 +294,13 @@ private fun NearbyPhone(selectedFiles: List<String>, onPickFiles: () -> Unit) {
             Spacer(Modifier.width(8.dp))
             Text("Choose files to send")
         }
-        TextButton(onClick = {}, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-            Icon(Icons.Outlined.Info, null, modifier = Modifier.size(16.dp))
+        Row(
+            modifier = Modifier.align(Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Outlined.Info, null, tint = Color(0xFFB4C3D8), modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Receive mode will be added with discovery")
+            Text("Receive mode will arrive with device discovery", color = Color(0xFFB4C3D8), fontSize = 11.sp)
         }
     }
 
@@ -368,6 +382,81 @@ private fun EmptyStateRow(icon: ImageVector, title: String, detail: String) {
         Column {
             Text(title, fontWeight = FontWeight.SemiBold)
             Text(detail, color = Color(0xFFB4C3D8), fontSize = 11.sp)
+        }
+    }
+}
+
+@Composable
+private fun TabletPortraitWorkspace(
+    section: AppSection,
+    prefs: AppearancePrefs,
+    onPrefsChange: (AppearancePrefs) -> Unit,
+    selectedFiles: List<String>,
+    onPickFiles: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxSize(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1.25f)
+                .fillMaxHeight()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            when (section) {
+                AppSection.NEARBY -> NearbyPhone(selectedFiles, onPickFiles)
+                AppSection.TRANSFERS -> TransfersPhone(selectedFiles)
+                AppSection.SETTINGS -> SettingsControls(prefs, onPrefsChange)
+            }
+        }
+        Column(
+            modifier = Modifier
+                .weight(0.85f)
+                .fillMaxHeight()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            when (section) {
+                AppSection.NEARBY -> {
+                    GlassPanel {
+                        Text("Connection panel", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(8.dp))
+                        Text("No devices discovered", color = Color(0xFF91DFFF), fontWeight = FontWeight.Medium)
+                        Text(
+                            "Nearby devices and pairing details will appear here when the discovery engine is added.",
+                            color = Color(0xFFB4C3D8),
+                            fontSize = 12.sp
+                        )
+                    }
+                    GlassPanel {
+                        Text("Selected files", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(7.dp))
+                        Text(
+                            selectedFiles.size.toString() + " file(s) queued for selection",
+                            color = Color(0xFF91DFFF),
+                            fontSize = 12.sp
+                        )
+                        selectedFiles.take(8).forEach {
+                            Text(it, color = Color(0xFFDCE7F7), fontSize = 11.sp, modifier = Modifier.padding(vertical = 3.dp))
+                        }
+                    }
+                }
+                AppSection.TRANSFERS -> {
+                    GlassPanel {
+                        Text("Transfer details", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(8.dp))
+                        Text("No active transfer", color = Color(0xFF91DFFF), fontWeight = FontWeight.Medium)
+                        Text(
+                            "Per-device status, progress, and verification details will appear here.",
+                            color = Color(0xFFB4C3D8),
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+                AppSection.SETTINGS -> AppearancePreview(prefs)
+            }
         }
     }
 }
