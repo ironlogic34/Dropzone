@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - v0.1.0-vgpt
+      - dropzone-v0.2.0-dev
   workflow_dispatch:
 
 permissions:
